@@ -83,7 +83,7 @@ def main(cfg):
     if cfg.triage.used_method is None:
         return
 
-    # OCR-APT subgraph triage is self-contained: it reads the detector's node_scores.pt
+    # OCR-APT subgraph triage is self-contained: it reads the detector's scores_<epoch>.pkl
     if cfg.triage.used_method == "ocrapt_subgraph":
         stats = ocrapt_subgraph.main(cfg)
         log("==" * 20)

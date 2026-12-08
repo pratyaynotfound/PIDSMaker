@@ -1,6 +1,6 @@
 """OCR-APT anomalous-subgraph triage (arXiv:2510.15188, Sec 5.2, Algorithm 1)."""
 
-import math
+import json
 import os
 from collections import defaultdict
 
@@ -54,23 +54,6 @@ def _load_graphs(cfg):
     return graphs
 
 
-def _best_epoch(cfg):
-    in_dir = cfg.evaluation._precision_recall_dir
-    stats_files = [f for f in os.listdir(in_dir) if f.startswith("stats_") and f.endswith(".pth")]
-    if not stats_files:
-        raise FileNotFoundError(f"No stats_*.pth found under {in_dir}. Run evaluation first.")
-    best_mcc, best_epoch = float("-inf"), None
-    for f in stats_files:
-        model_epoch_dir = f[len("stats_"):-len(".pth")]
-        stats = torch.load(os.path.join(in_dir, f), weights_only=False)
-        mcc = stats.get("mcc", float("-inf"))
-        if isinstance(mcc, float) and math.isnan(mcc):
-            mcc = float("-inf")  # NaN mcc still counts as a candidate, just the worst one
-        if best_epoch is None or mcc > best_mcc:
-            best_mcc, best_epoch = mcc, model_epoch_dir
-    return best_epoch
-
-
 def _train_reference_range_by_type(cfg, best_epoch, node_to_type):
     train_dir = os.path.join(cfg.training._edge_losses_dir, "train", best_epoch)
     if not os.path.isdir(train_dir):
@@ -92,7 +75,11 @@ def main(cfg):
     o = cfg.triage.ocrapt
     max_edges = o.max_edges
 
-    best_epoch = _best_epoch(cfg)
+    # Local import: pidsmaker.tasks imports triage, which imports this module
+    from pidsmaker.tasks.evaluation import best_saved_epoch
+
+    best_epoch = best_saved_epoch(cfg)  # the epoch evaluation reported, not a re-pick on test MCC
+    log(f"  epoch: {best_epoch} (selection: {cfg.evaluation.best_model_selection})")
     scores_file = os.path.join(cfg.evaluation._precision_recall_dir, f"scores_{best_epoch}.pkl")
     d = torch.load(scores_file, weights_only=False)
     nodes = [int(n) for n in d["nodes"]]
@@ -257,6 +244,22 @@ def main(cfg):
         mp |= set(sg.nodes())
     mp &= testing
     log(f"  kept {len(kept)}/{len(subgraphs)} severe subgraphs, predicted-malicious={len(mp)}")
+
+    # Persist the kept subgraphs (the triage output itself; only metrics were kept before)
+    out = [
+        {
+            "id": i,
+            "severity": sev(sg),
+            "level": _classify(sev(sg)),
+            "nodes": sorted(int(n) for n in sg.nodes()),
+            "edges": [[int(u), int(v), a] for u, v, a in sg.edges(data="action")],
+        }
+        for i, sg in enumerate(sorted(kept, key=sev, reverse=True))
+    ]
+    out_path = os.path.join(cfg.triage._task_path, f"ocrapt_subgraphs_{best_epoch}.json")
+    with open(out_path, "w") as f:
+        json.dump({"epoch": best_epoch, "subgraphs": out}, f)
+    log(f"  saved subgraphs to {out_path}")
 
     # 2-hop-relaxed node metric
     from pidsmaker.detection.evaluation_methods.evaluation_utils import two_hop_relaxed_metrics

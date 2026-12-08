@@ -1,6 +1,7 @@
 import json
 import os
 
+import torch
 import wandb
 
 from pidsmaker.detection.evaluation_methods import (
@@ -68,14 +69,7 @@ def standard_evaluation(cfg, evaluation_fn, group_by_time_window=False):
     else:
         tw_to_malicious_nodes = compute_tw_labels(cfg, losses_dir=first_epoch_losses_dir)
 
-    best_metrics = {
-        "val_score": float("-inf"),
-        "adp_score": float("-inf"),
-        "discrimination": float("-inf"),
-        "ap@10": float("-inf"),
-        "ap": float("-inf"),
-        "stats": None,
-    }
+    best_metrics = _new_best_metrics()
 
     out_dir = cfg.evaluation._precision_recall_dir
 
@@ -158,6 +152,40 @@ def standard_evaluation(cfg, evaluation_fn, group_by_time_window=False):
     log_best_epoch(best_stats, cfg, best_report)
 
     return best_metrics["stats"]
+
+
+def _new_best_metrics():
+    return {
+        "val_score": float("-inf"),
+        "adp_score": float("-inf"),
+        "discrimination": float("-inf"),
+        "ap@10": float("-inf"),
+        "ap": float("-inf"),
+        "stats": None,
+    }
+
+
+def best_saved_epoch(cfg):
+    """The `model_epoch_*` dir that evaluation selected, re-picked from its saved stats_*.pth with
+    the same rule (`evaluation.best_model_selection`), for later tasks such as triage."""
+    in_dir = cfg.evaluation._precision_recall_dir
+    dirs = [
+        f[len("stats_") : -len(".pth")]
+        for f in os.listdir(in_dir)
+        if f.startswith("stats_") and f.endswith(".pth")
+    ]
+    if not dirs:
+        raise FileNotFoundError(f"No stats_*.pth found under {in_dir}. Run evaluation first.")
+    best_metrics = _new_best_metrics()
+    for d in sorted(dirs, key=lambda d: int(d.split("_")[-1])):  # evaluation's order, for ties
+        stats = torch.load(os.path.join(in_dir, f"stats_{d}.pth"), weights_only=False)
+        stats["epoch"] = int(d.split("_")[-1])
+        val_score_file = os.path.join(cfg.training._edge_losses_dir, "val_scores", f"{d}.json")
+        if os.path.exists(val_score_file):
+            with open(val_score_file) as f:
+                stats["val_score"] = json.load(f)["val_score"]
+        best_metrics = best_metric_pick_best_epoch(stats, best_metrics, cfg)
+    return f"model_epoch_{best_metrics['stats']['epoch']}"
 
 
 def best_metric_pick_best_epoch(stats, best_metrics, cfg):
